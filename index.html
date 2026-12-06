@@ -46,6 +46,9 @@
   .btn.primary { background: var(--accent); color: #fff; }
   .btn.danger { color: #ff453a; }
   .btn:disabled { opacity: .4; }
+  .tools { padding: 28px 16px 8px; text-align: center; }
+  .tools .s { white-space: normal; margin: 10px 0; }
+  #toast { position: fixed; left: 16px; right: 16px; top: calc(env(safe-area-inset-top) + 12px); z-index: 10; background: #2c2c2e; padding: 12px 16px; border-radius: 12px; box-shadow: 0 8px 24px #000a; }
   #pickDlg h3 { margin: 0 0 12px; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #pkList { max-height: 50vh; overflow-y: auto; margin-top: 10px; }
   .pk { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
@@ -100,6 +103,7 @@
   <div class="seg" id="seg"><button data-tab="songs">Songs</button><button data-tab="albums">Albums</button></div>
 </header>
 <p id="status" hidden></p>
+<div id="toast" role="status" hidden></div>
 <p id="empty">No songs yet. Tap “+ Add songs” and pick music from the Files app.</p>
 <main id="main"></main>
 
@@ -308,7 +312,16 @@ function render() {
     }
     main.replaceChildren(grid);
   } else {
-    main.replaceChildren(...songs.map(s => songRow(s, songs)));
+    const tools = document.createElement('div');
+    tools.className = 'tools';
+    tools.innerHTML = `<div class="btns"><button class="btn" id="backupBtn">Back up library</button>
+      <label class="btn">Restore backup<input id="restorePick" type="file" hidden></label></div>
+      <p class="s">Your music is stored only inside this app. Save a backup to Files or iCloud Drive so deleting the app doesn't lose it.</p>
+      <p class="s" id="usage"></p>`;
+    main.replaceChildren(...songs.map(s => songRow(s, songs)), tools);
+    $('backupBtn').onclick = backup;
+    $('restorePick').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) restore(f); };
+    navigator.storage?.estimate?.().then(e => { if ($('usage')) $('usage').textContent = `${songs.length} songs · ${(e.usage / 1e6).toFixed(0)} MB used`; });
   }
   renderPlayer();
 }
@@ -401,15 +414,76 @@ async function shrink(file) {
     });
     $('crop').close();
     if (!ok) return null;
-    const side = F / s, out = Math.min(1000, Math.round(side));
-    const c = document.createElement('canvas');
-    c.width = c.height = out;
-    c.getContext('2d').drawImage(im, -x / s, -y / s, side, side, 0, 0, out, out);
-    return await new Promise((ok, err) => c.toBlob(b => b ? ok(b) : err(new Error('could not read image')), 'image/jpeg', 0.88));
+    return await squareJpeg(im, -x / s, -y / s, F / s);
   } finally {
     if ($('crop').open) $('crop').close();
     URL.revokeObjectURL(src);
   }
+}
+
+// Saves a square part of an image as JPEG, at most 1000px.
+function squareJpeg(im, sx, sy, side) {
+  const out = Math.min(1000, Math.round(side)), c = document.createElement('canvas');
+  c.width = c.height = out;
+  c.getContext('2d').drawImage(im, sx, sy, side, side, 0, 0, out, out);
+  return new Promise((ok, err) => c.toBlob(b => b ? ok(b) : err(new Error('could not read image')), 'image/jpeg', 0.88));
+}
+// Centre-crops a cover found inside a song file (no crop screen).
+async function squareCover(blob) {
+  const src = URL.createObjectURL(blob), im = new Image();
+  try {
+    im.src = src;
+    await im.decode();
+    const side = Math.min(im.naturalWidth, im.naturalHeight);
+    return await squareJpeg(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2, side);
+  } finally { URL.revokeObjectURL(src); }
+}
+
+// Reads title / artist / album / cover from an MP3's ID3v2 tag (v2.2, 2.3, 2.4). Anything else gives {}.
+// shortcut: M4A/AAC tags (iTunes atoms) aren't read; add an MP4 atom parser if those files need it.
+function decodeText(enc, b) {
+  let label = ['iso-8859-1', 'utf-16le', 'utf-16be', 'utf-8'][enc] || 'iso-8859-1';
+  if (enc === 1 && b[0] === 0xfe && b[1] === 0xff) label = 'utf-16be'; // big-endian byte-order mark
+  return new TextDecoder(label).decode(b);
+}
+const tagText = b => decodeText(b[0], b.subarray(1)).split('\0')[0].trim() || undefined;
+function tagPicture(b, ver) {
+  const enc = b[0];
+  let p, mime;
+  if (ver === 2) { mime = 'image/' + String.fromCharCode(...b.subarray(1, 4)).toLowerCase().replace('jpg', 'jpeg'); p = 4; }
+  else { const end = b.indexOf(0, 1); mime = String.fromCharCode(...b.subarray(1, end)); p = end + 1; }
+  p += 1; // picture type byte
+  if (enc === 1 || enc === 2) { while (p + 1 < b.length && (b[p] || b[p + 1])) p += 2; p += 2; } // UTF-16 description ends with 00 00
+  else { while (p < b.length && b[p]) p++; p++; }
+  return new Blob([b.subarray(p)], { type: mime.includes('/') ? mime : 'image/jpeg' });
+}
+async function readTags(blob) {
+  const head = new Uint8Array(await blob.slice(0, 10).arrayBuffer());
+  if (head.length < 10 || String.fromCharCode(head[0], head[1], head[2]) !== 'ID3') return {};
+  const syncsafe = (b, o) => (b[o] << 21) | (b[o + 1] << 14) | (b[o + 2] << 7) | b[o + 3];
+  const ver = head[3], flags = head[5];
+  let b = new Uint8Array(await blob.slice(10, 10 + syncsafe(head, 6)).arrayBuffer());
+  if (flags & 0x80) { // whole-tag unsynchronisation: drop the 00 inserted after every FF
+    const out = [];
+    for (let i = 0; i < b.length; i++) { out.push(b[i]); if (b[i] === 0xff && b[i + 1] === 0) i++; }
+    b = Uint8Array.from(out);
+  }
+  const u32 = o => ((b[o] << 24) | (b[o + 1] << 16) | (b[o + 2] << 8) | b[o + 3]) >>> 0;
+  let p = flags & 0x40 && ver > 2 ? (ver === 4 ? syncsafe(b, 0) : u32(0) + 4) : 0; // skip extended header
+  const idLen = ver === 2 ? 3 : 4, hdrLen = ver === 2 ? 6 : 10;
+  const wanted = ver === 2 ? { TT2: 'title', TP1: 'artist', TAL: 'album', PIC: 'picture' }
+                           : { TIT2: 'title', TPE1: 'artist', TALB: 'album', APIC: 'picture' };
+  const tags = {};
+  while (p + hdrLen <= b.length) {
+    const id = String.fromCharCode(...b.subarray(p, p + idLen));
+    if (!/^[A-Z0-9]+$/.test(id)) break; // reached padding
+    const size = ver === 2 ? (b[p + 3] << 16) | (b[p + 4] << 8) | b[p + 5] : ver === 4 ? syncsafe(b, p + 4) : u32(p + 4);
+    const body = b.subarray(p + hdrLen, p + hdrLen + size);
+    p += hdrLen + size;
+    const key = wanted[id];
+    if (key && !tags[key] && body.length) tags[key] = key === 'picture' ? tagPicture(body, ver) : tagText(body);
+  }
+  return tags;
 }
 
 async function add(files, album) {
@@ -420,13 +494,94 @@ async function add(files, album) {
     try {
       // copy into a plain Blob: the picked File handle can go stale on iOS
       const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'audio/mpeg' });
-      await req(store('songs', 'readwrite').add({ name: f.name.replace(/\.[^.]+$/, ''), artist: album ? albumArtist(album) : UNKNOWN_ARTIST, album: album || UNKNOWN_ALBUM, blob }));
+      const tags = await readTags(blob).catch(() => ({})); // a broken tag must not stop the import
+      const song = {
+        name: tags.title || f.name.replace(/\.[^.]+$/, ''),
+        artist: tags.artist || (album ? albumArtist(album) : UNKNOWN_ARTIST),
+        album: album || tags.album || UNKNOWN_ALBUM, // an album you're adding into wins over the tag
+        blob,
+      };
+      const art = tags.picture && await squareCover(tags.picture).catch(() => null);
+      if (art) { // one cover per album instead of a copy on every track
+        if (song.album === UNKNOWN_ALBUM) song.art = art;
+        else if (!albumArt[song.album]) {
+          await req(store('albums', 'readwrite').put({ ...albumInfo[song.album], name: song.album, art }));
+          albumArt[song.album] = art;
+        }
+      }
+      await req(store('songs', 'readwrite').add(song));
     } catch (e) {
       alert(`Could not save "${f.name}": ${e.message}`);
     }
   }
   $('status').hidden = true;
   await load();
+}
+
+// Backup file = "MUSICBAK1" + 4-byte header length + JSON header + every audio/cover blob in header order.
+const MAGIC = 'MUSICBAK1';
+function backupFile() {
+  const parts = [], meta = { songs: [], albums: [] };
+  const part = b => { if (!b) return null; parts.push(b); return { size: b.size, type: b.type }; };
+  for (const s of songs) meta.songs.push({ name: s.name, artist: s.artist, album: s.album, audio: part(s.blob), art: part(s.art) });
+  for (const a of Object.values(albumInfo)) meta.albums.push({ name: a.name, artist: a.artist, art: part(a.art) });
+  const json = new TextEncoder().encode(JSON.stringify(meta)), len = new Uint8Array(4);
+  new DataView(len.buffer).setUint32(0, json.length);
+  return new File([MAGIC, len, json, ...parts], `music-backup-${new Date().toISOString().slice(0, 10)}.musicbackup`, { type: 'application/octet-stream' });
+}
+async function backup() {
+  if (!songs.length) return toast('Nothing to back up yet.');
+  const file = backupFile(); // built without awaiting so the share sheet still counts as your tap
+  try {
+    if (navigator.canShare?.({ files: [file] })) return await navigator.share({ files: [file] });
+  } catch (e) { if (e.name === 'AbortError') return; }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(file); a.download = file.name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+}
+async function restore(file) {
+  const copy = b => b.arrayBuffer().then(x => new Blob([x], { type: b.type }));
+  let added = 0, skipped = 0;
+  try {
+    const head = new Uint8Array(await file.slice(0, 13).arrayBuffer());
+    if (new TextDecoder().decode(head.subarray(0, 9)) !== MAGIC) throw new Error("that isn't a music backup file");
+    const len = new DataView(head.buffer).getUint32(9);
+    const meta = JSON.parse(new TextDecoder().decode(await file.slice(13, 13 + len).arrayBuffer()));
+    let off = 13 + len;
+    const take = info => { if (!info) return null; const b = file.slice(off, off + info.size, info.type); off += info.size; return b; };
+    const have = new Set(songs.map(s => `${s.name}|${s.album}|${s.blob.size}`));
+    for (const [i, m] of meta.songs.entries()) {
+      $('status').hidden = false;
+      $('status').textContent = `Restoring ${i + 1} of ${meta.songs.length}: ${m.name}`;
+      const audioPart = take(m.audio), artPart = take(m.art); // always take, to keep the offset right
+      if (have.has(`${m.name}|${m.album}|${m.audio.size}`)) { skipped++; continue; }
+      const rec = { name: m.name, artist: m.artist, album: m.album, blob: await copy(audioPart) };
+      if (artPart) rec.art = await copy(artPart);
+      await req(store('songs', 'readwrite').add(rec));
+      added++;
+    }
+    for (const a of meta.albums) {
+      const artPart = take(a.art), old = albumInfo[a.name] || {}, rec = { name: a.name };
+      if (old.artist || a.artist) rec.artist = old.artist || a.artist;
+      const art = old.art || (artPart && await copy(artPart));
+      if (art) rec.art = art;
+      await req(store('albums', 'readwrite').put(rec));
+    }
+    toast(`Restored ${added} song${added === 1 ? '' : 's'}` + (skipped ? `, skipped ${skipped} already here` : '') + '.');
+  } catch (e) {
+    alert(`Could not restore${added ? ` everything (${added} songs were added)` : ''}: ${e.message}`);
+  } finally {
+    $('status').hidden = true;
+    await load();
+  }
+}
+
+let toastTimer;
+function toast(msg) {
+  $('toast').textContent = msg;
+  $('toast').hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { $('toast').hidden = true; }, 4000);
 }
 
 function edit(s) {
@@ -579,7 +734,10 @@ $('miniPlay').onclick = $('play').onclick = toggle;
 $('miniNext').onclick = $('next').onclick = () => next();
 $('prev').onclick = prev;
 $('seek').oninput = e => { audio.currentTime = e.target.value; };
-audio.onplay = audio.onpause = () => { $('miniPlay').innerHTML = $('play').innerHTML = audio.paused ? ICON.play : ICON.pause; };
+audio.onplay = audio.onpause = () => {
+  $('miniPlay').innerHTML = $('play').innerHTML = audio.paused ? ICON.play : ICON.pause;
+  if ('mediaSession' in navigator) navigator.mediaSession.playbackState = audio.paused ? 'paused' : 'playing';
+};
 $('miniPlay').innerHTML = $('play').innerHTML = ICON.play;
 $('miniNext').innerHTML = $('next').innerHTML = ICON.next;
 $('prev').innerHTML = ICON.prev;
@@ -602,11 +760,25 @@ audio.ontimeupdate = audio.ondurationchange = () => {
   $('seek').style.setProperty('--p', (audio.duration ? audio.currentTime / audio.duration * 100 : 0) + '%');
 };
 audio.onended = () => next(true);
+let failStreak = 0;
+audio.onerror = () => { // file iOS can't decode: say so and move on, but stop if nothing in the list plays
+  const s = cur();
+  if (!s || !audio.getAttribute('src')) return;
+  toast(`Can't play “${s.name}”. The file may be damaged or in a format iPhone doesn't support.`);
+  if (++failStreak >= queue.length) { failStreak = 0; audio.pause(); audio.removeAttribute('src'); return; }
+  go(qi + 1);
+};
+audio.onplaying = () => { failStreak = 0; };
+audio.addEventListener('timeupdate', () => { // keeps the lock-screen progress bar in step
+  if (!navigator.mediaSession?.setPositionState || !isFinite(audio.duration)) return;
+  try { navigator.mediaSession.setPositionState({ duration: audio.duration, position: Math.min(audio.currentTime, audio.duration), playbackRate: audio.playbackRate }); } catch {}
+});
 if ('mediaSession' in navigator) {
   navigator.mediaSession.setActionHandler('previoustrack', prev);
   navigator.mediaSession.setActionHandler('nexttrack', () => next());
   navigator.mediaSession.setActionHandler('play', () => audio.play());
   navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+  try { navigator.mediaSession.setActionHandler('seekto', d => { audio.currentTime = d.seekTime; }); } catch {} // dragging the lock-screen bar
 }
 init().catch(e => alert('Storage error: ' + e.message));
 </script>
