@@ -25,7 +25,7 @@
   .seg button.on { background: #636366; }
   #empty, #status { color: var(--dim); padding: 0 16px; }
   .art { aspect-ratio: 1; border-radius: 6px; object-fit: cover; background: linear-gradient(#3a3a3c, #2c2c2e); color: var(--dim); display: grid; place-items: center; font-size: 22px; flex: none; }
-  .song { display: flex; align-items: center; gap: 12px; padding: 0 0 0 16px; }
+  .song { display: flex; align-items: center; gap: 12px; padding: 0 0 0 16px; -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; } /* long-press opens our menu, not iOS's */
   .song .art { width: 48px; }
   .song .info { flex: 1; min-width: 0; text-align: left; padding: 10px 0; border-bottom: 1px solid var(--line); }
   .song.playing .t { color: var(--accent); }
@@ -46,6 +46,11 @@
   .btn.primary { background: var(--accent); color: #fff; }
   .btn.danger { color: #ff453a; }
   .btn:disabled { opacity: .4; }
+  #sheet { margin: auto auto 0; width: 100%; max-width: 520px; padding: 0 0 env(safe-area-inset-bottom); border-radius: 16px 16px 0 0; }
+  #shTitle { margin: 0; padding: 16px; text-align: center; color: var(--dim); font-size: 14px; border-bottom: 1px solid var(--line); }
+  #shBody { max-height: 60vh; overflow-y: auto; }
+  .sh { display: block; width: 100%; padding: 16px; font-size: 17px; color: var(--accent); border-bottom: 1px solid var(--line); }
+  .sh.danger { color: #ff453a; }
   .tools { padding: 28px 16px 8px; text-align: center; }
   .tools .s { white-space: normal; margin: 10px 0; }
   #toast { position: fixed; left: 16px; right: 16px; top: calc(env(safe-area-inset-top) + 12px); z-index: 10; background: #2c2c2e; padding: 12px 16px; border-radius: 12px; box-shadow: 0 8px 24px #000a; }
@@ -178,6 +183,11 @@
   </div>
 </dialog>
 
+<dialog id="sheet" aria-labelledby="shTitle">
+  <p id="shTitle" class="t"></p>
+  <div id="shBody"></div>
+</dialog>
+
 <dialog id="crop">
   <p class="hint">Drag to move · pinch or slide to zoom</p>
   <div id="frame"><img id="cropImg" alt="" draggable="false"></div>
@@ -305,6 +315,7 @@ function songRow(s, list) {
   more.className = 'more'; more.textContent = '•••'; more.setAttribute('aria-label', 'Edit ' + s.name);
   more.onclick = () => edit(s);
   li.append(artEl(coverOf(s)), info, more);
+  longPress(li, () => songMenu(s));
   return li;
 }
 
@@ -654,20 +665,69 @@ $('eSave').onclick = async () => {
   catch (e) { alert('Could not save: ' + e.message); }
   await load();
 };
-$('eDel').onclick = async () => {
-  if (!confirm(`Delete "${editing.name}" from this app? This can't be undone.`)) return;
-  if (cur() === editing) { audio.pause(); audio.removeAttribute('src'); }
-  const playingId = queue[qi];
+async function deleteSong(s) {
+  if (!confirm(`Delete "${s.name}" from this app? This can't be undone.`)) return false;
+  if (cur() === s) { audio.pause(); audio.removeAttribute('src'); }
   const tx = db.transaction(['songs', 'audio'], 'readwrite');
-  tx.objectStore('songs').delete(editing.id);
-  tx.objectStore('audio').delete(editing.id);
-  await txDone(tx);
-  $('edit').close();
-  queue = queue.filter(id => id !== editing.id);
-  order = order.filter(id => id !== editing.id);
-  qi = queue.indexOf(playingId);
+  tx.objectStore('songs').delete(s.id);
+  tx.objectStore('audio').delete(s.id);
+  try { await txDone(tx); } catch (e) { alert('Could not delete: ' + e.message); return false; }
+  await load(); // load() drops the id from the play queue
+  return true;
+}
+$('eDel').onclick = async () => { if (await deleteSong(editing)) $('edit').close(); };
+
+// Hold a song for half a second (or right-click) to get Move / Delete.
+function longPress(el, fn) {
+  let timer, x, y;
+  const cancel = () => clearTimeout(timer);
+  el.addEventListener('pointerdown', e => {
+    x = e.clientX; y = e.clientY; cancel();
+    timer = setTimeout(() => { el.dataset.held = '1'; fn(); }, 500);
+  });
+  el.addEventListener('pointermove', e => { if (Math.hypot(e.clientX - x, e.clientY - y) > 10) cancel(); }); // scrolling, not holding
+  for (const t of ['pointerup', 'pointercancel', 'pointerleave']) el.addEventListener(t, cancel);
+  el.addEventListener('contextmenu', e => { e.preventDefault(); cancel(); fn(); });
+  el.addEventListener('click', e => { // the finger lifting after a hold must not also play the song
+    if (el.dataset.held) { delete el.dataset.held; e.stopPropagation(); e.preventDefault(); }
+  }, true);
+}
+function sheetButtons(items) {
+  $('shBody').replaceChildren(...items.map(([label, fn, cls]) => {
+    const b = document.createElement('button');
+    b.className = 'sh' + (cls ? ' ' + cls : '');
+    b.textContent = label; b.onclick = fn;
+    return b;
+  }));
+}
+function songMenu(s) {
+  $('shTitle').textContent = s.name;
+  sheetButtons([
+    ['Move to album', () => moveMenu(s)],
+    ['Delete', async () => { $('sheet').close(); await deleteSong(s); }, 'danger'],
+    ['Cancel', () => $('sheet').close()],
+  ]);
+  if (!$('sheet').open) $('sheet').showModal();
+}
+function moveMenu(s) {
+  $('shTitle').textContent = `Move “${s.name}” to`;
+  sheetButtons([
+    ...albumNames().filter(n => n !== s.album).map(n => [n, () => moveSong(s, n)]),
+    ['New album…', () => { const n = prompt('New album name')?.trim(); if (n) moveSong(s, n); }],
+    ['Cancel', () => $('sheet').close()],
+  ]);
+}
+async function moveSong(s, album) {
+  const artistName = albumInfo[album]?.artist;
+  try {
+    const rec = await fresh({ ...s, album, artist: s.artist === UNKNOWN_ARTIST && artistName ? artistName : s.artist });
+    await req(store('songs', 'readwrite').put(rec));
+  } catch (e) { return alert('Could not move the song: ' + e.message); }
+  $('sheet').close();
+  toast(`Moved to “${album}”.`);
   await load();
-};
+}
+$('sheet').onclick = e => { if (e.target === $('sheet')) $('sheet').close(); }; // tap outside to close
 
 $('pick').onchange = e => { add(e.target.files, openAlbum); e.target.value = ''; };
 $('addBtn').onclick = () => openAlbum ? openPicker() : tab === 'albums' ? openAlbumDlg(null) : $('pick').click();
