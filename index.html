@@ -230,23 +230,61 @@ function artEl(blob) {
 }
 
 async function init() {
-  const open = indexedDB.open('music', 2);
-  open.onupgradeneeded = () => { // v1 had only 'songs'; keep it, add 'albums'
+  const open = indexedDB.open('music', 3);
+  open.onupgradeneeded = () => { // v1: songs; v2: + albums; v3: + audio (song id -> audio Blob)
     const d = open.result;
     if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', { keyPath: 'id', autoIncrement: true });
     if (!d.objectStoreNames.contains('albums')) d.createObjectStore('albums', { keyPath: 'name' });
+    if (!d.objectStoreNames.contains('audio')) d.createObjectStore('audio');
   };
   db = await req(open);
+  await moveAudioOut();
   navigator.storage?.persist?.(); // ask iOS not to evict the songs
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
   await load();
 }
 
+// Safari deletes a stored Blob's data when the record holding it is rewritten, which broke songs after an edit.
+// So audio lives in its own store that edits never touch, and covers are copied into memory before any rewrite.
+const copyBlob = b => b && b.arrayBuffer().then(x => new Blob([x], { type: b.type }));
+async function fresh(rec) { // a song/album record safe to write back: own cover copy, no audio
+  const r = { ...rec };
+  delete r.blob;
+  if (r.art) r.art = await copyBlob(r.art);
+  return r;
+}
+async function saveNewSong(meta, blob) {
+  const tx = db.transaction(['songs', 'audio'], 'readwrite'), add = tx.objectStore('songs').add(meta);
+  add.onsuccess = () => tx.objectStore('audio').put(blob, add.result);
+  await txDone(tx);
+}
+async function moveAudioOut() { // one-time upgrade for libraries saved before v3
+  const old = (await req(store('songs', 'readonly').getAll())).filter(s => s.blob);
+  for (const [i, s] of old.entries()) {
+    $('status').hidden = false;
+    $('status').textContent = `Upgrading your library ${i + 1} of ${old.length}…`;
+    try {
+      const blob = await copyBlob(s.blob), rec = await fresh(s);
+      const tx = db.transaction(['songs', 'audio'], 'readwrite');
+      tx.objectStore('audio').put(blob, s.id);
+      tx.objectStore('songs').put(rec);
+      await txDone(tx);
+    } catch (e) { console.warn('could not move audio for', s.name, e); } // already-broken file: leave it as it is
+  }
+  $('status').hidden = true;
+}
+
 async function load() {
-  songs = (await req(store('songs', 'readonly').getAll())).map(s => {
-    s.artist ||= UNKNOWN_ARTIST; s.album ||= UNKNOWN_ALBUM; return s;
+  const tx = db.transaction(['songs', 'albums', 'audio'], 'readonly'), A = tx.objectStore('audio');
+  const [songRecs, recs, keys, blobs] = await Promise.all([
+    req(tx.objectStore('songs').getAll()), req(tx.objectStore('albums').getAll()), req(A.getAllKeys()), req(A.getAll()),
+  ]);
+  const audioById = new Map(keys.map((k, i) => [k, blobs[i]]));
+  songs = songRecs.map(s => {
+    s.artist ||= UNKNOWN_ARTIST; s.album ||= UNKNOWN_ALBUM;
+    s.blob = audioById.get(s.id) || s.blob;
+    return s;
   }).sort((a, b) => a.name.localeCompare(b.name));
-  const recs = await req(store('albums', 'readonly').getAll());
   albumInfo = Object.fromEntries(recs.map(a => [a.name, a]));
   albumArt = Object.fromEntries(recs.filter(a => a.art).map(a => [a.name, a.art]));
   const exists = id => songs.some(s => s.id === id), playing = queue[qi];
@@ -367,6 +405,7 @@ function go(i) {
   if (!queue.length) return;
   qi = (i + queue.length) % queue.length;
   const s = cur();
+  if (!s.blob) { render(); return cantPlay(s); }
   if (songUrl) URL.revokeObjectURL(songUrl);
   audio.src = songUrl = URL.createObjectURL(s.blob);
   audio.play().catch(() => {});
@@ -380,8 +419,7 @@ const prev = () => audio.currentTime > 3 ? (audio.currentTime = 0) : go(qi - 1);
 async function shrink(file) {
   const src = URL.createObjectURL(file), im = $('cropImg'), frame = $('frame');
   try {
-    im.src = src;
-    await im.decode();
+    await loadImage(im, src);
     $('crop').showModal();
     const W = im.naturalWidth, H = im.naturalHeight, F = frame.clientWidth, min = F / Math.min(W, H);
     let s = min, x = (F - W * s) / 2, y = (F - H * s) / 2;
@@ -421,6 +459,12 @@ async function shrink(file) {
   }
 }
 
+// img.decode() never settles while the app is in the background (e.g. phone locked mid-import); onload does.
+const loadImage = (im, src) => new Promise((ok, err) => {
+  im.onload = ok;
+  im.onerror = () => err(new Error('could not read that image'));
+  im.src = src;
+});
 // Saves a square part of an image as JPEG, at most 1000px.
 function squareJpeg(im, sx, sy, side) {
   const out = Math.min(1000, Math.round(side)), c = document.createElement('canvas');
@@ -432,8 +476,7 @@ function squareJpeg(im, sx, sy, side) {
 async function squareCover(blob) {
   const src = URL.createObjectURL(blob), im = new Image();
   try {
-    im.src = src;
-    await im.decode();
+    await loadImage(im, src);
     const side = Math.min(im.naturalWidth, im.naturalHeight);
     return await squareJpeg(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2, side);
   } finally { URL.revokeObjectURL(src); }
@@ -499,8 +542,7 @@ async function add(files, album) {
         name: tags.title || f.name.replace(/\.[^.]+$/, ''),
         artist: tags.artist || (album ? albumArtist(album) : UNKNOWN_ARTIST),
         album: album || tags.album || UNKNOWN_ALBUM, // an album you're adding into wins over the tag
-        blob,
-      };
+        };
       const art = tags.picture && await squareCover(tags.picture).catch(() => null);
       if (art) { // one cover per album instead of a copy on every track
         if (song.album === UNKNOWN_ALBUM) song.art = art;
@@ -509,7 +551,7 @@ async function add(files, album) {
           albumArt[song.album] = art;
         }
       }
-      await req(store('songs', 'readwrite').add(song));
+      await saveNewSong(song, blob);
     } catch (e) {
       alert(`Could not save "${f.name}": ${e.message}`);
     }
@@ -523,7 +565,7 @@ const MAGIC = 'MUSICBAK1';
 function backupFile() {
   const parts = [], meta = { songs: [], albums: [] };
   const part = b => { if (!b) return null; parts.push(b); return { size: b.size, type: b.type }; };
-  for (const s of songs) meta.songs.push({ name: s.name, artist: s.artist, album: s.album, audio: part(s.blob), art: part(s.art) });
+  for (const s of songs) if (s.blob) meta.songs.push({ name: s.name, artist: s.artist, album: s.album, audio: part(s.blob), art: part(s.art) });
   for (const a of Object.values(albumInfo)) meta.albums.push({ name: a.name, artist: a.artist, art: part(a.art) });
   const json = new TextEncoder().encode(JSON.stringify(meta)), len = new Uint8Array(4);
   new DataView(len.buffer).setUint32(0, json.length);
@@ -549,21 +591,21 @@ async function restore(file) {
     const meta = JSON.parse(new TextDecoder().decode(await file.slice(13, 13 + len).arrayBuffer()));
     let off = 13 + len;
     const take = info => { if (!info) return null; const b = file.slice(off, off + info.size, info.type); off += info.size; return b; };
-    const have = new Set(songs.map(s => `${s.name}|${s.album}|${s.blob.size}`));
+    const have = new Set(songs.map(s => `${s.name}|${s.album}|${s.blob?.size}`));
     for (const [i, m] of meta.songs.entries()) {
       $('status').hidden = false;
       $('status').textContent = `Restoring ${i + 1} of ${meta.songs.length}: ${m.name}`;
       const audioPart = take(m.audio), artPart = take(m.art); // always take, to keep the offset right
       if (have.has(`${m.name}|${m.album}|${m.audio.size}`)) { skipped++; continue; }
-      const rec = { name: m.name, artist: m.artist, album: m.album, blob: await copy(audioPart) };
+      const rec = { name: m.name, artist: m.artist, album: m.album }, audioBlob = await copy(audioPart);
       if (artPart) rec.art = await copy(artPart);
-      await req(store('songs', 'readwrite').add(rec));
+      await saveNewSong(rec, audioBlob);
       added++;
     }
     for (const a of meta.albums) {
       const artPart = take(a.art), old = albumInfo[a.name] || {}, rec = { name: a.name };
       if (old.artist || a.artist) rec.artist = old.artist || a.artist;
-      const art = old.art || (artPart && await copy(artPart));
+      const art = old.art ? await copy(old.art) : artPart && await copy(artPart);
       if (art) rec.art = art;
       await req(store('albums', 'readwrite').put(rec));
     }
@@ -608,7 +650,7 @@ $('eSave').onclick = async () => {
   s.artist = $('eArtist').value.trim() || UNKNOWN_ARTIST;
   s.album = $('eAlbum').value.trim() || UNKNOWN_ALBUM;
   if (editArt) s.art = editArt; else if (editArt === null) delete s.art;
-  try { await req(store('songs', 'readwrite').put(s)); $('edit').close(); }
+  try { const rec = await fresh(s); await req(store('songs', 'readwrite').put(rec)); $('edit').close(); }
   catch (e) { alert('Could not save: ' + e.message); }
   await load();
 };
@@ -616,7 +658,10 @@ $('eDel').onclick = async () => {
   if (!confirm(`Delete "${editing.name}" from this app? This can't be undone.`)) return;
   if (cur() === editing) { audio.pause(); audio.removeAttribute('src'); }
   const playingId = queue[qi];
-  await req(store('songs', 'readwrite').delete(editing.id));
+  const tx = db.transaction(['songs', 'audio'], 'readwrite');
+  tx.objectStore('songs').delete(editing.id);
+  tx.objectStore('audio').delete(editing.id);
+  await txDone(tx);
   $('edit').close();
   queue = queue.filter(id => id !== editing.id);
   order = order.filter(id => id !== editing.id);
@@ -667,10 +712,12 @@ $('pkSearch').oninput = renderPicker;
 $('pkCancel').onclick = () => $('pickDlg').close();
 $('pkFiles').onclick = () => { $('pickDlg').close(); $('pick').click(); };
 $('pkAdd').onclick = async () => {
-  const albumArtistName = albumInfo[openAlbum]?.artist, tx = db.transaction('songs', 'readwrite'), S = tx.objectStore('songs');
+  const albumArtistName = albumInfo[openAlbum]?.artist, recs = [];
   for (const s of songs) if (pkSel.has(s.id)) {
-    S.put({ ...s, album: openAlbum, artist: s.artist === UNKNOWN_ARTIST && albumArtistName ? albumArtistName : s.artist });
+    recs.push(await fresh({ ...s, album: openAlbum, artist: s.artist === UNKNOWN_ARTIST && albumArtistName ? albumArtistName : s.artist }));
   }
+  const tx = db.transaction('songs', 'readwrite');
+  recs.forEach(rec => tx.objectStore('songs').put(rec));
   try { await txDone(tx); } catch (e) { alert('Could not add the songs: ' + e.message); return; }
   $('pickDlg').close();
   await load();
@@ -701,15 +748,16 @@ $('alSave').onclick = async () => {
   const name = $('alName').value.trim(), artist = $('alArtist').value.trim(), old = alEditing;
   if (!name) return alert('Give the album a name.');
   if (name !== old && albumNames().includes(name) && !confirm(`"${name}" already exists. Move these songs into it?`)) return;
-  const art = alArt === undefined ? (albumArt[old] || albumArt[name]) : alArt;
+  const art = alArt === undefined ? await copyBlob(albumArt[old] || albumArt[name]) : alArt;
   const artistChanged = artist && (!old || artist !== albumArtist(old));
-  const tx = db.transaction(['songs', 'albums'], 'readwrite'), S = tx.objectStore('songs'), A = tx.objectStore('albums');
-  if (old && old !== name) A.delete(old); // rename = new record + move every song across, all in one transaction
-  const rec = { name };
+  const rec = { name }, moved = [];
   if (artist) rec.artist = artist;
   if (art) rec.art = art;
+  if (old) for (const s of songs) if (s.album === old) moved.push(await fresh({ ...s, album: name, artist: artistChanged ? artist : s.artist }));
+  const tx = db.transaction(['songs', 'albums'], 'readwrite'), S = tx.objectStore('songs'), A = tx.objectStore('albums');
+  if (old && old !== name) A.delete(old); // rename = new record + move every song across, all in one transaction
   A.put(rec);
-  if (old) for (const s of songs) if (s.album === old) { S.put({ ...s, album: name, artist: artistChanged ? artist : s.artist }); }
+  moved.forEach(m => S.put(m));
   try { await txDone(tx); } catch (e) { alert('Could not save the album: ' + e.message); return; }
   $('albumDlg').close();
   openAlbum = name; tab = 'albums';
@@ -719,9 +767,9 @@ $('alDel').onclick = async () => {
   const name = alEditing, list = songs.filter(s => s.album === name);
   if (!confirm(list.length ? `Delete "${name}" and its ${list.length} song${list.length > 1 ? 's' : ''}? This can't be undone.` : `Delete the empty album "${name}"?`)) return;
   if (list.includes(cur())) { audio.pause(); audio.removeAttribute('src'); }
-  const tx = db.transaction(['songs', 'albums'], 'readwrite');
+  const tx = db.transaction(['songs', 'albums', 'audio'], 'readwrite');
   tx.objectStore('albums').delete(name);
-  for (const s of list) tx.objectStore('songs').delete(s.id);
+  for (const s of list) { tx.objectStore('songs').delete(s.id); tx.objectStore('audio').delete(s.id); }
   try { await txDone(tx); } catch (e) { alert('Could not delete the album: ' + e.message); }
   $('albumDlg').close();
   openAlbum = null;
@@ -761,13 +809,12 @@ audio.ontimeupdate = audio.ondurationchange = () => {
 };
 audio.onended = () => next(true);
 let failStreak = 0;
-audio.onerror = () => { // file iOS can't decode: say so and move on, but stop if nothing in the list plays
-  const s = cur();
-  if (!s || !audio.getAttribute('src')) return;
-  toast(`Can't play “${s.name}”. The file may be damaged or in a format iPhone doesn't support.`);
+function cantPlay(s) { // say so and move on, but stop if nothing in the list plays
+  toast(`Can't play “${s.name}”. The file may be damaged or in a format iPhone doesn't support. Delete it and import it again.`);
   if (++failStreak >= queue.length) { failStreak = 0; audio.pause(); audio.removeAttribute('src'); return; }
   go(qi + 1);
-};
+}
+audio.onerror = () => { const s = cur(); if (s && audio.getAttribute('src')) cantPlay(s); };
 audio.onplaying = () => { failStreak = 0; };
 audio.addEventListener('timeupdate', () => { // keeps the lock-screen progress bar in step
   if (!navigator.mediaSession?.setPositionState || !isFinite(audio.duration)) return;
