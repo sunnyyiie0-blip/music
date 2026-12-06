@@ -44,6 +44,13 @@
   .btn { background: var(--card); color: var(--accent); border-radius: 10px; padding: 11px 16px; font-weight: 600; cursor: pointer; display: inline-block; }
   .btn.primary { background: var(--accent); color: #fff; }
   .btn.danger { color: #ff453a; }
+  .btn:disabled { opacity: .4; }
+  #pickDlg h3 { margin: 0 0 12px; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pkList { max-height: 50vh; overflow-y: auto; margin-top: 10px; }
+  .pk { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+  .pk input { width: 22px; height: 22px; flex: none; accent-color: var(--accent); margin: 0; }
+  .pk .art { width: 40px; margin: 0; font-size: 18px; } /* override the big "dialog .art" cover style */
+  .pk .info { flex: 1; min-width: 0; }
   #mini { position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); background: #2c2c2eee; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-radius: 14px; display: flex; align-items: center; padding: 8px; gap: 4px; box-shadow: 0 6px 20px #0009; }
   #miniOpen { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left; }
   #miniOpen .art { width: 44px; }
@@ -78,7 +85,7 @@
   dialog::backdrop { background: #000a; }
   dialog .art { width: 140px; margin: 0 auto 12px; font-size: 50px; }
   dialog label.f { display: block; color: var(--dim); font-size: 13px; margin-top: 12px; }
-  dialog input:not([type=file]) { display: block; width: 100%; margin-top: 4px; padding: 10px; border-radius: 8px; border: 0; background: #2c2c2e; color: #fff; font: inherit; font-size: 17px; } /* under 16px makes iOS zoom in while typing */
+  dialog input:not([type=file]):not([type=checkbox]):not([type=range]) { display: block; width: 100%; margin-top: 4px; padding: 10px; border-radius: 8px; border: 0; background: #2c2c2e; color: #fff; font: inherit; font-size: 17px; } /* under 16px makes iOS zoom in while typing */
   dialog .btns { margin-top: 18px; }
   #frame { position: relative; width: min(78vw, 340px); aspect-ratio: 1; margin: 0 auto; overflow: hidden; border-radius: 12px; background: #000; touch-action: none; cursor: grab; }
   #cropImg { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; pointer-events: none; user-select: none; -webkit-user-select: none; }
@@ -152,6 +159,17 @@
     <button type="button" id="alDel" class="btn danger">Delete album</button>
     <button type="button" id="alCancel" class="btn">Cancel</button>
     <button type="button" id="alSave" class="btn primary">Save</button>
+  </div>
+</dialog>
+
+<dialog id="pickDlg">
+  <h3 id="pkTitle"></h3>
+  <input id="pkSearch" type="search" placeholder="Search your library" aria-label="Search your library">
+  <div id="pkList"></div>
+  <div class="btns">
+    <button type="button" id="pkFiles" class="btn">Import from Files</button>
+    <button type="button" id="pkCancel" class="btn">Cancel</button>
+    <button type="button" id="pkAdd" class="btn primary">Add</button>
   </div>
 </dialog>
 
@@ -265,7 +283,7 @@ function render() {
       ${list.length ? '<button class="btn primary" id="aPlay">Play</button>' : ''}
       <button class="btn" id="aAdd">Add songs</button>
       <button class="btn" id="aEdit">Edit album</button></div>
-      ${list.length ? '' : '<p class="s">No songs in this album yet. Tap “Add songs” to pick some from Files.</p>'}`;
+      ${list.length ? '' : '<p class="s">No songs in this album yet. Tap “Add songs” to pick from your library.</p>'}`;
     head.prepend(artEl(albumArt[openAlbum] || list.find(s => s.art)?.art));
     head.querySelector('h2').textContent = openAlbum;
     head.querySelector('p').textContent = albumArtist(openAlbum);
@@ -274,7 +292,7 @@ function render() {
     back.onclick = () => { openAlbum = null; render(); };
     main.replaceChildren(back, head, ...list.map(s => songRow(s, list)));
     if ($('aPlay')) $('aPlay').onclick = () => play(list.map(s => s.id), 0);
-    $('aAdd').onclick = () => $('pick').click();
+    $('aAdd').onclick = openPicker;
     $('aEdit').onclick = () => openAlbumDlg(openAlbum);
   } else if (tab === 'albums') {
     const grid = document.createElement('div');
@@ -451,7 +469,56 @@ $('eDel').onclick = async () => {
 };
 
 $('pick').onchange = e => { add(e.target.files, openAlbum); e.target.value = ''; };
-$('addBtn').onclick = () => tab === 'albums' && !openAlbum ? openAlbumDlg(null) : $('pick').click();
+$('addBtn').onclick = () => openAlbum ? openPicker() : tab === 'albums' ? openAlbumDlg(null) : $('pick').click();
+
+// Library picker: put songs already in the app into the open album (a song lives in one album, so this moves it).
+let pkSel = new Set();
+function openPicker() {
+  pkSel = new Set();
+  $('pkSearch').value = '';
+  $('pkTitle').textContent = `Add to “${openAlbum}”`;
+  renderPicker();
+  $('pickDlg').showModal();
+}
+function renderPicker() {
+  const q = $('pkSearch').value.trim().toLowerCase();
+  const list = songs.filter(s => s.album !== openAlbum && `${s.name} ${s.artist} ${s.album}`.toLowerCase().includes(q));
+  $('pkList').replaceChildren(...list.map(s => {
+    const row = document.createElement('label');
+    row.className = 'pk';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox'; cb.checked = pkSel.has(s.id);
+    cb.onchange = () => { cb.checked ? pkSel.add(s.id) : pkSel.delete(s.id); updatePkAdd(); };
+    const info = document.createElement('span');
+    info.className = 'info';
+    info.innerHTML = '<span class="t"></span><span class="s"></span>';
+    info.children[0].textContent = s.name;
+    info.children[1].textContent = `${s.artist} · ${s.album}`;
+    row.append(cb, artEl(coverOf(s)), info);
+    return row;
+  }));
+  if (!list.length) {
+    const p = document.createElement('p');
+    p.className = 's';
+    p.textContent = !songs.length ? 'Your library is empty. Tap “Import from Files” to add songs.'
+      : q ? 'No songs match that search.' : 'All your songs are already in this album.';
+    $('pkList').replaceChildren(p);
+  }
+  updatePkAdd();
+}
+const updatePkAdd = () => { $('pkAdd').disabled = !pkSel.size; $('pkAdd').textContent = pkSel.size ? `Add ${pkSel.size}` : 'Add'; };
+$('pkSearch').oninput = renderPicker;
+$('pkCancel').onclick = () => $('pickDlg').close();
+$('pkFiles').onclick = () => { $('pickDlg').close(); $('pick').click(); };
+$('pkAdd').onclick = async () => {
+  const albumArtistName = albumInfo[openAlbum]?.artist, tx = db.transaction('songs', 'readwrite'), S = tx.objectStore('songs');
+  for (const s of songs) if (pkSel.has(s.id)) {
+    S.put({ ...s, album: openAlbum, artist: s.artist === UNKNOWN_ARTIST && albumArtistName ? albumArtistName : s.artist });
+  }
+  try { await txDone(tx); } catch (e) { alert('Could not add the songs: ' + e.message); return; }
+  $('pickDlg').close();
+  await load();
+};
 
 function openAlbumDlg(name) {
   alEditing = name; alArt = undefined;
