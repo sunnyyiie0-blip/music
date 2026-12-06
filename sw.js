@@ -1,5 +1,5 @@
 // Caches the app itself so it opens with no internet. Bump the version after editing any file.
-const CACHE = 'music-v12';
+const CACHE = 'music-v13';
 const FILES = ['./', 'index.html', 'manifest.json', 'icon.png'];
 
 self.oninstall = e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); // don't wait for every app window to close
