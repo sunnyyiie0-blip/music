@@ -1,0 +1,358 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Music">
+<meta name="theme-color" content="#000000">
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon.png">
+<title>Music</title>
+<style>
+  :root { color-scheme: dark; font-family: -apple-system, system-ui, sans-serif; --accent: #fa2d48; --dim: #8e8e93; --line: #2c2c2e; --card: #1c1c1e; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  body { margin: 0; background: #000; color: #fff; padding: env(safe-area-inset-top) 0 calc(90px + env(safe-area-inset-bottom)); }
+  button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+  header { padding: 12px 16px 4px; }
+  .top { display: flex; justify-content: space-between; align-items: center; }
+  h1 { margin: 4px 0; font-size: 32px; }
+  .add { color: var(--accent); font-weight: 600; cursor: pointer; }
+  .seg { display: flex; background: var(--card); border-radius: 9px; padding: 2px; margin: 10px 0; }
+  .seg button { flex: 1; padding: 6px; border-radius: 7px; font-size: 14px; font-weight: 600; }
+  .seg button.on { background: #636366; }
+  #empty { color: var(--dim); padding: 0 16px; }
+  .art { aspect-ratio: 1; border-radius: 6px; object-fit: cover; background: linear-gradient(#3a3a3c, #2c2c2e); color: var(--dim); display: grid; place-items: center; font-size: 22px; flex: none; }
+  .song { display: flex; align-items: center; gap: 12px; padding: 0 0 0 16px; }
+  .song .art { width: 48px; }
+  .song .info { flex: 1; min-width: 0; text-align: left; padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .song.playing .t { color: var(--accent); }
+  .t, .s { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .s { color: var(--dim); font-size: 14px; margin-top: 2px; }
+  .more { padding: 14px 16px; color: var(--dim); font-size: 20px; border-bottom: 1px solid var(--line); align-self: stretch; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 14px; padding: 8px 16px; }
+  .grid button { text-align: left; min-width: 0; }
+  .grid .art { width: 100%; font-size: 40px; margin-bottom: 6px; }
+  .album-head { text-align: center; padding: 0 16px 16px; }
+  .album-head .art { width: 70%; margin: 8px auto 14px; font-size: 60px; box-shadow: 0 10px 30px #0008; }
+  .album-head h2 { margin: 0; font-size: 22px; }
+  .album-head p { margin: 4px 0 14px; color: var(--accent); font-size: 18px; }
+  .back { color: var(--accent); font-size: 17px; padding: 8px 16px; }
+  .btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+  .btn { background: var(--card); color: var(--accent); border-radius: 10px; padding: 11px 16px; font-weight: 600; cursor: pointer; display: inline-block; }
+  .btn.primary { background: var(--accent); color: #fff; }
+  .btn.danger { color: #ff453a; }
+  #mini { position: fixed; left: 8px; right: 8px; bottom: calc(8px + env(safe-area-inset-bottom)); background: #2c2c2eee; backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); border-radius: 14px; display: flex; align-items: center; padding: 8px; gap: 4px; box-shadow: 0 6px 20px #0009; }
+  #miniOpen { flex: 1; display: flex; align-items: center; gap: 10px; min-width: 0; text-align: left; }
+  #miniOpen .art { width: 44px; }
+  .ic { font-size: 24px; padding: 6px 10px; }
+  #player { position: fixed; inset: 0; background: #1c1c1e; padding: calc(10px + env(safe-area-inset-top)) 28px calc(30px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; overflow: hidden; }
+  #player[hidden], #mini[hidden] { display: none; }
+  #bg { position: absolute; inset: -40px; background-size: cover; background-position: center; filter: blur(50px) brightness(.45); z-index: -1; }
+  #player > *:not(#bg) { position: relative; }
+  #close { align-self: center; width: 60px; height: 30px; }
+  #close::before { content: ""; display: block; width: 40px; height: 5px; border-radius: 3px; background: #fff8; margin: auto; }
+  #bigArt { flex: 1; display: flex; align-items: center; justify-content: center; min-height: 0; padding: 20px 0; }
+  #bigArt .art { width: 100%; max-width: 420px; max-height: 100%; border-radius: 12px; font-size: 90px; box-shadow: 0 20px 50px #000a; }
+  #pTitle { margin: 0; font-size: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #pSub { margin: 4px 0 18px; color: #fffa; font-size: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #seek { width: 100%; accent-color: #fff; }
+  .times { display: flex; justify-content: space-between; color: #fff9; font-size: 12px; font-variant-numeric: tabular-nums; }
+  .ctl { display: flex; justify-content: space-evenly; align-items: center; margin-top: 18px; }
+  .ic svg { width: 26px; height: 26px; display: block; fill: currentColor; }
+  .ctl svg { width: 44px; height: 44px; display: block; fill: currentColor; }
+  .ctl #play svg { width: 64px; height: 64px; }
+  dialog { background: var(--card); color: #fff; border: 0; border-radius: 16px; width: min(92vw, 420px); padding: 18px; }
+  dialog::backdrop { background: #000a; }
+  dialog .art { width: 140px; margin: 0 auto 12px; font-size: 50px; }
+  dialog label.f { display: block; color: var(--dim); font-size: 13px; margin-top: 12px; }
+  dialog input:not([type=file]) { display: block; width: 100%; margin-top: 4px; padding: 10px; border-radius: 8px; border: 0; background: #2c2c2e; color: #fff; font: inherit; }
+  dialog .btns { margin-top: 18px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top"><h1>Library</h1><label class="add">+ Add songs<input id="pick" type="file" accept="audio/*" multiple hidden></label></div>
+  <div class="seg" id="seg"><button data-tab="songs">Songs</button><button data-tab="albums">Albums</button></div>
+</header>
+<p id="empty">No songs yet. Tap “+ Add songs” and pick music from the Files app.</p>
+<main id="main"></main>
+
+<div id="mini" hidden>
+  <button id="miniOpen" aria-label="Open Now Playing"><span id="miniArt"></span><span class="t" id="miniTitle"></span></button>
+  <button id="miniPlay" class="ic" aria-label="Play or pause"></button>
+  <button id="miniNext" class="ic" aria-label="Next song"></button>
+</div>
+
+<section id="player" hidden aria-label="Now Playing">
+  <div id="bg"></div>
+  <button id="close" aria-label="Close Now Playing"></button>
+  <div id="bigArt"></div>
+  <h2 id="pTitle"></h2>
+  <p id="pSub"></p>
+  <input id="seek" type="range" min="0" max="0" step="0.1" value="0" aria-label="Song position">
+  <div class="times"><span id="tNow">0:00</span><span id="tLeft">-0:00</span></div>
+  <div class="ctl">
+    <button id="prev" aria-label="Previous song"></button>
+    <button id="play" aria-label="Play or pause"></button>
+    <button id="next" aria-label="Next song"></button>
+  </div>
+</section>
+
+<dialog id="edit">
+  <div id="eArt"></div>
+  <div class="btns">
+    <label class="btn">Change cover<input id="ePick" type="file" accept="image/*" hidden></label>
+    <button type="button" id="eNoArt" class="btn">Remove cover</button>
+  </div>
+  <label class="f">Title<input id="eTitle"></label>
+  <label class="f">Artist<input id="eArtist"></label>
+  <label class="f">Album<input id="eAlbum"></label>
+  <div class="btns">
+    <button type="button" id="eDel" class="btn danger">Delete</button>
+    <button type="button" id="eCancel" class="btn">Cancel</button>
+    <button type="button" id="eSave" class="btn primary">Save</button>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+const audio = new Audio();
+const svg = d => `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const ICON = {
+  play: svg('M7 4.5v15a1 1 0 0 0 1.5.86l12-7.5a1 1 0 0 0 0-1.72l-12-7.5A1 1 0 0 0 7 4.5z'),
+  pause: svg('M6 4h4v16H6zM14 4h4v16h-4z'),
+  next: svg('M2 5.5v13l9-6.5zM12 5.5v13l9-6.5z'),
+  prev: svg('M22 5.5v13l-9-6.5zM12 5.5v13l-9-6.5z'),
+};
+const UNKNOWN_ARTIST = 'Unknown Artist', UNKNOWN_ALBUM = 'Unknown Album';
+let db, songs = [], albumArt = {}, queue = [], qi = -1, tab = 'songs', openAlbum = null;
+let editing = null, editArt, urls = [], songUrl;
+
+const req = r => new Promise((ok, err) => { r.onsuccess = () => ok(r.result); r.onerror = () => err(r.error); });
+const store = (name, mode) => db.transaction(name, mode).objectStore(name);
+const cur = () => songs.find(s => s.id === queue[qi]);
+const coverOf = s => s && (s.art || albumArt[s.album]);
+const fmt = t => isFinite(t) ? `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}` : '0:00';
+const url = blob => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
+
+function artEl(blob) {
+  const el = document.createElement(blob ? 'img' : 'div');
+  el.className = 'art';
+  if (blob) { el.src = url(blob); el.alt = ''; } else el.textContent = '♪';
+  return el;
+}
+
+async function init() {
+  const open = indexedDB.open('music', 2);
+  open.onupgradeneeded = () => { // v1 had only 'songs'; keep it, add 'albums'
+    const d = open.result;
+    if (!d.objectStoreNames.contains('songs')) d.createObjectStore('songs', { keyPath: 'id', autoIncrement: true });
+    if (!d.objectStoreNames.contains('albums')) d.createObjectStore('albums', { keyPath: 'name' });
+  };
+  db = await req(open);
+  navigator.storage?.persist?.(); // ask iOS not to evict the songs
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+  await load();
+}
+
+async function load() {
+  songs = (await req(store('songs', 'readonly').getAll())).map(s => {
+    s.artist ||= UNKNOWN_ARTIST; s.album ||= UNKNOWN_ALBUM; return s;
+  }).sort((a, b) => a.name.localeCompare(b.name));
+  albumArt = Object.fromEntries((await req(store('albums', 'readonly').getAll())).map(a => [a.name, a.art]));
+  queue = queue.filter(id => songs.some(s => s.id === id));
+  render();
+}
+
+function songRow(s, list) {
+  const li = document.createElement('div');
+  li.className = 'song' + (s === cur() ? ' playing' : '');
+  const info = document.createElement('button');
+  info.className = 'info';
+  info.innerHTML = '<span class="t"></span><span class="s"></span>';
+  info.children[0].textContent = s.name;
+  info.children[1].textContent = `${s.artist} · ${s.album}`;
+  info.onclick = () => play(list.map(x => x.id), list.indexOf(s));
+  const more = document.createElement('button');
+  more.className = 'more'; more.textContent = '•••'; more.setAttribute('aria-label', 'Edit ' + s.name);
+  more.onclick = () => edit(s);
+  li.append(artEl(coverOf(s)), info, more);
+  return li;
+}
+
+function render() {
+  urls.forEach(u => URL.revokeObjectURL(u)); urls = [];
+  $('empty').hidden = songs.length > 0;
+  $('seg').hidden = !!openAlbum;
+  for (const b of $('seg').children) b.className = b.dataset.tab === tab ? 'on' : '';
+  const main = $('main');
+
+  if (openAlbum) {
+    const list = songs.filter(s => s.album === openAlbum);
+    if (!list.length) { openAlbum = null; return render(); }
+    const head = document.createElement('div');
+    head.className = 'album-head';
+    head.innerHTML = `<h2></h2><p></p><div class="btns">
+      <button class="btn primary" id="aPlay">Play</button>
+      <label class="btn">Change album cover<input id="aPick" type="file" accept="image/*" hidden></label>
+      ${albumArt[openAlbum] ? '<button class="btn" id="aNoArt">Remove cover</button>' : ''}</div>`;
+    head.prepend(artEl(albumArt[openAlbum] || list.find(s => s.art)?.art));
+    head.querySelector('h2').textContent = openAlbum;
+    head.querySelector('p').textContent = list[0].artist;
+    const back = document.createElement('button');
+    back.className = 'back'; back.textContent = '‹ Albums';
+    back.onclick = () => { openAlbum = null; render(); };
+    main.replaceChildren(back, head, ...list.map(s => songRow(s, list)));
+    $('aPlay').onclick = () => play(list.map(s => s.id), 0);
+    $('aPick').onchange = e => setAlbumArt(openAlbum, e.target.files[0]);
+    if ($('aNoArt')) $('aNoArt').onclick = () => setAlbumArt(openAlbum, null);
+  } else if (tab === 'albums') {
+    const grid = document.createElement('div');
+    grid.className = 'grid';
+    for (const name of [...new Set(songs.map(s => s.album))].sort((a, b) => a.localeCompare(b))) {
+      const first = songs.find(s => s.album === name);
+      const b = document.createElement('button');
+      b.append(artEl(albumArt[name] || songs.find(s => s.album === name && s.art)?.art));
+      b.insertAdjacentHTML('beforeend', '<span class="t"></span><span class="s"></span>');
+      b.children[1].textContent = name; b.children[2].textContent = first.artist;
+      b.onclick = () => { openAlbum = name; render(); scrollTo(0, 0); };
+      grid.append(b);
+    }
+    main.replaceChildren(grid);
+  } else {
+    main.replaceChildren(...songs.map(s => songRow(s, songs)));
+  }
+  renderPlayer();
+}
+
+function renderPlayer() {
+  const s = cur(), art = coverOf(s);
+  $('mini').hidden = !s;
+  if (!s) { $('player').hidden = true; return; }
+  $('miniArt').replaceChildren(artEl(art));
+  $('miniTitle').textContent = s.name;
+  $('bigArt').replaceChildren(artEl(art));
+  $('bg').style.backgroundImage = art ? `url(${url(art)})` : '';
+  $('pTitle').textContent = s.name;
+  $('pSub').textContent = `${s.artist} — ${s.album}`;
+  if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
+    title: s.name, artist: s.artist, album: s.album,
+    artwork: art ? [{ src: url(art), sizes: '600x600', type: art.type || 'image/jpeg' }] : [],
+  });
+}
+
+function play(ids, i) { queue = ids; go(i); }
+function go(i) {
+  if (!queue.length) return;
+  qi = (i + queue.length) % queue.length;
+  const s = cur();
+  if (songUrl) URL.revokeObjectURL(songUrl);
+  audio.src = songUrl = URL.createObjectURL(s.blob);
+  audio.play().catch(() => {});
+  render();
+}
+const toggle = () => audio.paused ? audio.play() : audio.pause();
+const prev = () => audio.currentTime > 3 ? (audio.currentTime = 0) : go(qi - 1);
+
+// Covers are cropped square and shrunk to 600px so they don't fill up storage.
+async function shrink(file) {
+  const src = URL.createObjectURL(file), im = new Image();
+  im.src = src;
+  try { await im.decode(); } finally { URL.revokeObjectURL(src); }
+  const side = Math.min(im.naturalWidth, im.naturalHeight), out = Math.min(600, side);
+  const c = document.createElement('canvas');
+  c.width = c.height = out;
+  c.getContext('2d').drawImage(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2, side, side, 0, 0, out, out);
+  return new Promise((ok, err) => c.toBlob(b => b ? ok(b) : err(new Error('could not read image')), 'image/jpeg', 0.85));
+}
+
+async function setAlbumArt(name, file) {
+  try {
+    if (file) { const art = await shrink(file); await req(store('albums', 'readwrite').put({ name, art })); } // shrink first: an await inside an open transaction closes it
+    else await req(store('albums', 'readwrite').delete(name));
+    await load();
+  } catch (e) { alert('Could not change the cover: ' + e.message); }
+}
+
+async function add(files) {
+  for (const f of files) {
+    try {
+      // copy into a plain Blob: the picked File handle can go stale on iOS
+      const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'audio/mpeg' });
+      await req(store('songs', 'readwrite').add({ name: f.name.replace(/\.[^.]+$/, ''), artist: UNKNOWN_ARTIST, album: UNKNOWN_ALBUM, blob }));
+    } catch (e) {
+      alert(`Could not save "${f.name}": ${e.message}`);
+    }
+  }
+  await load();
+}
+
+function edit(s) {
+  editing = s; editArt = undefined; // undefined = unchanged, null = remove, Blob = new cover
+  $('eTitle').value = s.name; $('eArtist').value = s.artist; $('eAlbum').value = s.album;
+  showEditArt();
+  $('edit').showModal();
+}
+function showEditArt() {
+  const a = editArt === undefined ? editing.art : editArt;
+  $('eArt').replaceChildren(artEl(a || albumArt[editing.album]));
+  $('eNoArt').hidden = !a;
+}
+$('ePick').onchange = async e => {
+  try { editArt = await shrink(e.target.files[0]); showEditArt(); }
+  catch (err) { alert('Could not read that image: ' + err.message); }
+  e.target.value = '';
+};
+$('eNoArt').onclick = () => { editArt = null; showEditArt(); };
+$('eCancel').onclick = () => $('edit').close();
+$('eSave').onclick = async () => {
+  const s = editing;
+  s.name = $('eTitle').value.trim() || s.name;
+  s.artist = $('eArtist').value.trim() || UNKNOWN_ARTIST;
+  s.album = $('eAlbum').value.trim() || UNKNOWN_ALBUM;
+  if (editArt) s.art = editArt; else if (editArt === null) delete s.art;
+  try { await req(store('songs', 'readwrite').put(s)); $('edit').close(); }
+  catch (e) { alert('Could not save: ' + e.message); }
+  await load();
+};
+$('eDel').onclick = async () => {
+  if (!confirm(`Delete "${editing.name}" from this app? This can't be undone.`)) return;
+  if (cur() === editing) { audio.pause(); audio.removeAttribute('src'); }
+  const playingId = queue[qi];
+  await req(store('songs', 'readwrite').delete(editing.id));
+  $('edit').close();
+  queue = queue.filter(id => id !== editing.id);
+  qi = queue.indexOf(playingId);
+  await load();
+};
+
+$('pick').onchange = e => { add(e.target.files); e.target.value = ''; };
+for (const b of $('seg').children) b.onclick = () => { tab = b.dataset.tab; render(); };
+$('miniOpen').onclick = () => { $('player').hidden = false; };
+$('close').onclick = () => { $('player').hidden = true; };
+$('miniPlay').onclick = $('play').onclick = toggle;
+$('miniNext').onclick = $('next').onclick = () => go(qi + 1);
+$('prev').onclick = prev;
+$('seek').oninput = e => { audio.currentTime = e.target.value; };
+audio.onplay = audio.onpause = () => { $('miniPlay').innerHTML = $('play').innerHTML = audio.paused ? ICON.play : ICON.pause; };
+$('miniPlay').innerHTML = $('play').innerHTML = ICON.play;
+$('miniNext').innerHTML = $('next').innerHTML = ICON.next;
+$('prev').innerHTML = ICON.prev;
+audio.ontimeupdate = audio.ondurationchange = () => {
+  $('seek').max = audio.duration || 0; $('seek').value = audio.currentTime;
+  $('tNow').textContent = fmt(audio.currentTime);
+  $('tLeft').textContent = '-' + fmt((audio.duration || 0) - audio.currentTime);
+};
+audio.onended = () => go(qi + 1);
+if ('mediaSession' in navigator) {
+  navigator.mediaSession.setActionHandler('previoustrack', prev);
+  navigator.mediaSession.setActionHandler('nexttrack', () => go(qi + 1));
+  navigator.mediaSession.setActionHandler('play', () => audio.play());
+  navigator.mediaSession.setActionHandler('pause', () => audio.pause());
+}
+init().catch(e => alert('Storage error: ' + e.message));
+</script>
+</body>
+</html>
