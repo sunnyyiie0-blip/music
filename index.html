@@ -37,6 +37,7 @@
   .album-head { text-align: center; padding: 0 16px 16px; }
   .album-head .art { width: 70%; margin: 8px auto 14px; font-size: 60px; box-shadow: 0 10px 30px #0008; }
   .album-head h2 { margin: 0; font-size: 22px; }
+  .album-head .s { margin: 14px 0 0; }
   .album-head p { margin: 4px 0 14px; color: var(--accent); font-size: 18px; }
   .back { color: var(--accent); font-size: 17px; padding: 8px 16px; }
   .btns { display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
@@ -48,7 +49,9 @@
   #miniOpen .art { width: 44px; }
   .ic { padding: 6px 10px; }
   .ic svg { width: 26px; height: 26px; display: block; }
-  #player { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; gap: 8px; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); }
+  #player { position: fixed; inset: 0; background: #000; display: flex; flex-direction: column; gap: 8px; padding: 8px 8px calc(8px + env(safe-area-inset-bottom)); overflow: hidden; }
+  #bg { position: absolute; inset: -80px; background: center / cover no-repeat, linear-gradient(#2c2c2e, #000); filter: blur(60px) brightness(.6) saturate(1.5); }
+  #player > :not(#bg) { position: relative; }
   #player[hidden], #mini[hidden] { display: none; }
   #cover { position: relative; flex: 1; min-height: 0; border-radius: 36px; overflow: hidden; background: #1c1c1e; }
   #bigArt, #bigArt .art { width: 100%; height: 100%; }
@@ -57,7 +60,7 @@
   .round svg { width: 22px; height: 22px; }
   #close { left: 16px; }
   #pMore { right: 16px; }
-  .panel { background: #1c1c1e; border-radius: 36px; padding: 26px 20px 24px; }
+  .panel { background: #0000004d; backdrop-filter: blur(30px); -webkit-backdrop-filter: blur(30px); border-radius: 36px; padding: 26px 20px 24px; }
   #pTitle { margin: 0; text-align: center; font-size: 22px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #pSub { margin: 6px 0 24px; text-align: center; color: var(--dim); font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .times { display: flex; justify-content: space-between; font-size: 13px; font-variant-numeric: tabular-nums; margin-bottom: 10px; }
@@ -85,7 +88,7 @@
 </head>
 <body>
 <header>
-  <div class="top"><h1>Library</h1><label class="add">+ Add songs<input id="pick" type="file" accept="audio/*,audio/mpeg,.mp3,.m4a,.aac,.wav" multiple hidden></label></div>
+  <div class="top"><h1>Library</h1><button id="addBtn" class="add">+ Add songs</button><input id="pick" type="file" accept="audio/*,audio/mpeg,.mp3,.m4a,.aac,.wav" multiple hidden></div>
   <div class="seg" id="seg"><button data-tab="songs">Songs</button><button data-tab="albums">Albums</button></div>
 </header>
 <p id="status" hidden></p>
@@ -99,6 +102,7 @@
 </div>
 
 <section id="player" hidden aria-label="Now Playing">
+  <div id="bg"></div>
   <div id="cover">
     <div id="bigArt"></div>
     <button id="close" class="round" aria-label="Close Now Playing"></button>
@@ -127,11 +131,27 @@
   </div>
   <label class="f">Title<input id="eTitle"></label>
   <label class="f">Artist<input id="eArtist"></label>
-  <label class="f">Album<input id="eAlbum"></label>
+  <label class="f">Album<input id="eAlbum" list="albumNames"></label>
+  <datalist id="albumNames"></datalist>
   <div class="btns">
     <button type="button" id="eDel" class="btn danger">Delete</button>
     <button type="button" id="eCancel" class="btn">Cancel</button>
     <button type="button" id="eSave" class="btn primary">Save</button>
+  </div>
+</dialog>
+
+<dialog id="albumDlg">
+  <div id="alArt"></div>
+  <div class="btns">
+    <label class="btn">Change cover<input id="alPick" type="file" accept="image/*" hidden></label>
+    <button type="button" id="alNoArt" class="btn">Remove cover</button>
+  </div>
+  <label class="f">Album name<input id="alName"></label>
+  <label class="f">Artist<input id="alArtist"></label>
+  <div class="btns">
+    <button type="button" id="alDel" class="btn danger">Delete album</button>
+    <button type="button" id="alCancel" class="btn">Cancel</button>
+    <button type="button" id="alSave" class="btn primary">Save</button>
   </div>
 </dialog>
 
@@ -163,7 +183,8 @@ const ICON = {
   repeatOne: line(REPEAT, '<text x="12" y="15" font-size="8" font-weight="700" text-anchor="middle" fill="currentColor" stroke="none">1</text>'),
 };
 const UNKNOWN_ARTIST = 'Unknown Artist', UNKNOWN_ALBUM = 'Unknown Album';
-let db, songs = [], albumArt = {}, queue = [], qi = -1, tab = 'songs', openAlbum = null;
+let db, songs = [], albumArt = {}, albumInfo = {}, queue = [], qi = -1, tab = 'songs', openAlbum = null;
+let alEditing, alArt; // album dialog: album name (null = new album); cover undefined = unchanged, null = remove, Blob = new
 let order = [], shuffle = false, repeat = 'off'; // order = queue before shuffling; repeat: off | all | one
 let editing = null, editArt, urls = [], songUrl;
 
@@ -171,6 +192,10 @@ const req = r => new Promise((ok, err) => { r.onsuccess = () => ok(r.result); r.
 const store = (name, mode) => db.transaction(name, mode).objectStore(name);
 const cur = () => songs.find(s => s.id === queue[qi]);
 const coverOf = s => s && (s.art || albumArt[s.album]);
+// Albums exist if a song uses them or they were created (and maybe still empty) in the albums store.
+const albumNames = () => [...new Set([...songs.map(s => s.album), ...Object.keys(albumInfo)])].sort((a, b) => a.localeCompare(b));
+const albumArtist = name => albumInfo[name]?.artist || songs.find(s => s.album === name)?.artist || UNKNOWN_ARTIST;
+const txDone = tx => new Promise((ok, err) => { tx.oncomplete = ok; tx.onerror = tx.onabort = () => err(tx.error); });
 const fmt = t => isFinite(t) ? `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}` : '0:00';
 const url = blob => { const u = URL.createObjectURL(blob); urls.push(u); return u; };
 
@@ -198,9 +223,11 @@ async function load() {
   songs = (await req(store('songs', 'readonly').getAll())).map(s => {
     s.artist ||= UNKNOWN_ARTIST; s.album ||= UNKNOWN_ALBUM; return s;
   }).sort((a, b) => a.name.localeCompare(b.name));
-  albumArt = Object.fromEntries((await req(store('albums', 'readonly').getAll())).map(a => [a.name, a.art]));
-  const exists = id => songs.some(s => s.id === id);
-  queue = queue.filter(exists); order = order.filter(exists);
+  const recs = await req(store('albums', 'readonly').getAll());
+  albumInfo = Object.fromEntries(recs.map(a => [a.name, a]));
+  albumArt = Object.fromEntries(recs.filter(a => a.art).map(a => [a.name, a.art]));
+  const exists = id => songs.some(s => s.id === id), playing = queue[qi];
+  queue = queue.filter(exists); order = order.filter(exists); qi = queue.indexOf(playing);
   render();
 }
 
@@ -224,37 +251,39 @@ function render() {
   urls.forEach(u => URL.revokeObjectURL(u)); urls = [];
   $('empty').hidden = songs.length > 0;
   $('seg').hidden = !!openAlbum;
+  $('addBtn').textContent = tab === 'albums' && !openAlbum ? '+ New album' : '+ Add songs';
+  $('albumNames').replaceChildren(...albumNames().map(n => new Option(n)));
   for (const b of $('seg').children) b.className = b.dataset.tab === tab ? 'on' : '';
   const main = $('main');
 
   if (openAlbum) {
     const list = songs.filter(s => s.album === openAlbum);
-    if (!list.length) { openAlbum = null; return render(); }
+    if (!albumNames().includes(openAlbum)) { openAlbum = null; return render(); }
     const head = document.createElement('div');
     head.className = 'album-head';
     head.innerHTML = `<h2></h2><p></p><div class="btns">
-      <button class="btn primary" id="aPlay">Play</button>
-      <label class="btn">Change album cover<input id="aPick" type="file" accept="image/*" hidden></label>
-      ${albumArt[openAlbum] ? '<button class="btn" id="aNoArt">Remove cover</button>' : ''}</div>`;
+      ${list.length ? '<button class="btn primary" id="aPlay">Play</button>' : ''}
+      <button class="btn" id="aAdd">Add songs</button>
+      <button class="btn" id="aEdit">Edit album</button></div>
+      ${list.length ? '' : '<p class="s">No songs in this album yet. Tap “Add songs” to pick some from Files.</p>'}`;
     head.prepend(artEl(albumArt[openAlbum] || list.find(s => s.art)?.art));
     head.querySelector('h2').textContent = openAlbum;
-    head.querySelector('p').textContent = list[0].artist;
+    head.querySelector('p').textContent = albumArtist(openAlbum);
     const back = document.createElement('button');
     back.className = 'back'; back.textContent = '‹ Albums';
     back.onclick = () => { openAlbum = null; render(); };
     main.replaceChildren(back, head, ...list.map(s => songRow(s, list)));
-    $('aPlay').onclick = () => play(list.map(s => s.id), 0);
-    $('aPick').onchange = e => setAlbumArt(openAlbum, e.target.files[0]);
-    if ($('aNoArt')) $('aNoArt').onclick = () => setAlbumArt(openAlbum, null);
+    if ($('aPlay')) $('aPlay').onclick = () => play(list.map(s => s.id), 0);
+    $('aAdd').onclick = () => $('pick').click();
+    $('aEdit').onclick = () => openAlbumDlg(openAlbum);
   } else if (tab === 'albums') {
     const grid = document.createElement('div');
     grid.className = 'grid';
-    for (const name of [...new Set(songs.map(s => s.album))].sort((a, b) => a.localeCompare(b))) {
-      const first = songs.find(s => s.album === name);
+    for (const name of albumNames()) {
       const b = document.createElement('button');
       b.append(artEl(albumArt[name] || songs.find(s => s.album === name && s.art)?.art));
       b.insertAdjacentHTML('beforeend', '<span class="t"></span><span class="s"></span>');
-      b.children[1].textContent = name; b.children[2].textContent = first.artist;
+      b.children[1].textContent = name; b.children[2].textContent = albumArtist(name);
       b.onclick = () => { openAlbum = name; render(); scrollTo(0, 0); };
       grid.append(b);
     }
@@ -272,6 +301,7 @@ function renderPlayer() {
   $('miniArt').replaceChildren(artEl(art));
   $('miniTitle').textContent = s.name;
   $('bigArt').replaceChildren(artEl(art));
+  $('bg').style.backgroundImage = art ? `url(${url(art)})` : '';
   $('pTitle').textContent = s.name;
   $('pSub').textContent = `${s.artist} · ${s.album}`;
   if ('mediaSession' in navigator) navigator.mediaSession.metadata = new MediaMetadata({
@@ -363,15 +393,7 @@ async function shrink(file) {
   }
 }
 
-async function setAlbumArt(name, file) {
-  try {
-    if (file) { const art = await shrink(file); if (!art) return; await req(store('albums', 'readwrite').put({ name, art })); } // shrink first: an await inside an open transaction closes it
-    else await req(store('albums', 'readwrite').delete(name));
-    await load();
-  } catch (e) { alert('Could not change the cover: ' + e.message); }
-}
-
-async function add(files) {
+async function add(files, album) {
   files = [...files];
   for (const [i, f] of files.entries()) {
     $('status').hidden = false;
@@ -379,7 +401,7 @@ async function add(files) {
     try {
       // copy into a plain Blob: the picked File handle can go stale on iOS
       const blob = new Blob([await f.arrayBuffer()], { type: f.type || 'audio/mpeg' });
-      await req(store('songs', 'readwrite').add({ name: f.name.replace(/\.[^.]+$/, ''), artist: UNKNOWN_ARTIST, album: UNKNOWN_ALBUM, blob }));
+      await req(store('songs', 'readwrite').add({ name: f.name.replace(/\.[^.]+$/, ''), artist: album ? albumArtist(album) : UNKNOWN_ARTIST, album: album || UNKNOWN_ALBUM, blob }));
     } catch (e) {
       alert(`Could not save "${f.name}": ${e.message}`);
     }
@@ -428,7 +450,60 @@ $('eDel').onclick = async () => {
   await load();
 };
 
-$('pick').onchange = e => { add(e.target.files); e.target.value = ''; };
+$('pick').onchange = e => { add(e.target.files, openAlbum); e.target.value = ''; };
+$('addBtn').onclick = () => tab === 'albums' && !openAlbum ? openAlbumDlg(null) : $('pick').click();
+
+function openAlbumDlg(name) {
+  alEditing = name; alArt = undefined;
+  $('alName').value = name || '';
+  $('alArtist').value = name ? albumArtist(name) : '';
+  if ($('alArtist').value === UNKNOWN_ARTIST) $('alArtist').value = '';
+  $('alDel').hidden = !name;
+  showAlArt();
+  $('albumDlg').showModal();
+}
+function showAlArt() {
+  const a = alArt === undefined ? albumArt[alEditing] : alArt;
+  $('alArt').replaceChildren(artEl(a));
+  $('alNoArt').hidden = !a;
+}
+$('alPick').onchange = async e => {
+  try { const a = await shrink(e.target.files[0]); if (a) { alArt = a; showAlArt(); } }
+  catch (err) { alert('Could not read that image: ' + err.message); }
+  e.target.value = '';
+};
+$('alNoArt').onclick = () => { alArt = null; showAlArt(); };
+$('alCancel').onclick = () => $('albumDlg').close();
+$('alSave').onclick = async () => {
+  const name = $('alName').value.trim(), artist = $('alArtist').value.trim(), old = alEditing;
+  if (!name) return alert('Give the album a name.');
+  if (name !== old && albumNames().includes(name) && !confirm(`"${name}" already exists. Move these songs into it?`)) return;
+  const art = alArt === undefined ? (albumArt[old] || albumArt[name]) : alArt;
+  const artistChanged = artist && (!old || artist !== albumArtist(old));
+  const tx = db.transaction(['songs', 'albums'], 'readwrite'), S = tx.objectStore('songs'), A = tx.objectStore('albums');
+  if (old && old !== name) A.delete(old); // rename = new record + move every song across, all in one transaction
+  const rec = { name };
+  if (artist) rec.artist = artist;
+  if (art) rec.art = art;
+  A.put(rec);
+  if (old) for (const s of songs) if (s.album === old) { S.put({ ...s, album: name, artist: artistChanged ? artist : s.artist }); }
+  try { await txDone(tx); } catch (e) { alert('Could not save the album: ' + e.message); return; }
+  $('albumDlg').close();
+  openAlbum = name; tab = 'albums';
+  await load(); scrollTo(0, 0);
+};
+$('alDel').onclick = async () => {
+  const name = alEditing, list = songs.filter(s => s.album === name);
+  if (!confirm(list.length ? `Delete "${name}" and its ${list.length} song${list.length > 1 ? 's' : ''}? This can't be undone.` : `Delete the empty album "${name}"?`)) return;
+  if (list.includes(cur())) { audio.pause(); audio.removeAttribute('src'); }
+  const tx = db.transaction(['songs', 'albums'], 'readwrite');
+  tx.objectStore('albums').delete(name);
+  for (const s of list) tx.objectStore('songs').delete(s.id);
+  try { await txDone(tx); } catch (e) { alert('Could not delete the album: ' + e.message); }
+  $('albumDlg').close();
+  openAlbum = null;
+  await load();
+};
 for (const b of $('seg').children) b.onclick = () => { tab = b.dataset.tab; render(); };
 $('miniOpen').onclick = () => { $('player').hidden = false; };
 $('close').onclick = () => { $('player').hidden = true; };
