@@ -77,6 +77,10 @@
   dialog label.f { display: block; color: var(--dim); font-size: 13px; margin-top: 12px; }
   dialog input:not([type=file]) { display: block; width: 100%; margin-top: 4px; padding: 10px; border-radius: 8px; border: 0; background: #2c2c2e; color: #fff; font: inherit; }
   dialog .btns { margin-top: 18px; }
+  #frame { position: relative; width: min(78vw, 340px); aspect-ratio: 1; margin: 0 auto; overflow: hidden; border-radius: 12px; background: #000; touch-action: none; cursor: grab; }
+  #cropImg { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; pointer-events: none; user-select: none; -webkit-user-select: none; }
+  .hint { margin: 0 0 12px; text-align: center; color: var(--dim); font-size: 13px; }
+  #zoom { display: block; width: 100%; margin-top: 16px; accent-color: var(--accent); }
 </style>
 </head>
 <body>
@@ -128,6 +132,16 @@
     <button type="button" id="eDel" class="btn danger">Delete</button>
     <button type="button" id="eCancel" class="btn">Cancel</button>
     <button type="button" id="eSave" class="btn primary">Save</button>
+  </div>
+</dialog>
+
+<dialog id="crop">
+  <p class="hint">Drag to move · pinch or slide to zoom</p>
+  <div id="frame"><img id="cropImg" alt="" draggable="false"></div>
+  <input id="zoom" type="range" min="1" max="4" step="0.01" value="1" aria-label="Zoom">
+  <div class="btns">
+    <button type="button" id="cCancel" class="btn">Cancel</button>
+    <button type="button" id="cUse" class="btn primary">Use cover</button>
   </div>
 </dialog>
 
@@ -299,21 +313,59 @@ function go(i) {
 const toggle = () => audio.paused ? audio.play() : audio.pause();
 const prev = () => audio.currentTime > 3 ? (audio.currentTime = 0) : go(qi - 1);
 
-// Covers are cropped square and shrunk to 1000px (sharp on the full-screen player) so they don't fill up storage.
+// Shows a crop screen (drag to move, pinch/slider to zoom), then saves the chosen square
+// at up to 1000px so it's sharp on the full-screen player. Returns null if cancelled.
 async function shrink(file) {
-  const src = URL.createObjectURL(file), im = new Image();
-  im.src = src;
-  try { await im.decode(); } finally { URL.revokeObjectURL(src); }
-  const side = Math.min(im.naturalWidth, im.naturalHeight), out = Math.min(1000, side);
-  const c = document.createElement('canvas');
-  c.width = c.height = out;
-  c.getContext('2d').drawImage(im, (im.naturalWidth - side) / 2, (im.naturalHeight - side) / 2, side, side, 0, 0, out, out);
-  return new Promise((ok, err) => c.toBlob(b => b ? ok(b) : err(new Error('could not read image')), 'image/jpeg', 0.85));
+  const src = URL.createObjectURL(file), im = $('cropImg'), frame = $('frame');
+  try {
+    im.src = src;
+    await im.decode();
+    $('crop').showModal();
+    const W = im.naturalWidth, H = im.naturalHeight, F = frame.clientWidth, min = F / Math.min(W, H);
+    let s = min, x = (F - W * s) / 2, y = (F - H * s) / 2;
+    const draw = () => { // keep the picture covering the whole square
+      x = Math.min(0, Math.max(F - W * s, x)); y = Math.min(0, Math.max(F - H * s, y));
+      im.style.transform = `translate(${x}px, ${y}px) scale(${s})`;
+    };
+    const zoomTo = (ns, cx = F / 2, cy = F / 2) => { // zoom around point (cx, cy) in the frame
+      ns = Math.min(min * 4, Math.max(min, ns));
+      x = cx - (cx - x) * ns / s; y = cy - (cy - y) * ns / s; s = ns;
+      $('zoom').value = s / min; draw();
+    };
+    $('zoom').value = 1; draw();
+    const pts = new Map(); let pinch;
+    frame.onpointerdown = e => { frame.setPointerCapture(e.pointerId); pts.set(e.pointerId, e); pinch = null; };
+    frame.onpointermove = e => {
+      const before = pts.get(e.pointerId);
+      if (!before) return;
+      pts.set(e.pointerId, e);
+      if (pts.size === 1) { x += e.clientX - before.clientX; y += e.clientY - before.clientY; return draw(); }
+      const [a, b] = [...pts.values()], d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), box = frame.getBoundingClientRect();
+      if (pinch) zoomTo(s * d / pinch, (a.clientX + b.clientX) / 2 - box.left, (a.clientY + b.clientY) / 2 - box.top);
+      pinch = d;
+    };
+    frame.onpointerup = frame.onpointercancel = e => { pts.delete(e.pointerId); pinch = null; };
+    $('zoom').oninput = e => zoomTo(min * e.target.value);
+    const ok = await new Promise(done => {
+      $('cUse').onclick = () => done(true);
+      $('cCancel').onclick = $('crop').oncancel = () => done(false);
+    });
+    $('crop').close();
+    if (!ok) return null;
+    const side = F / s, out = Math.min(1000, Math.round(side));
+    const c = document.createElement('canvas');
+    c.width = c.height = out;
+    c.getContext('2d').drawImage(im, -x / s, -y / s, side, side, 0, 0, out, out);
+    return await new Promise((ok, err) => c.toBlob(b => b ? ok(b) : err(new Error('could not read image')), 'image/jpeg', 0.88));
+  } finally {
+    if ($('crop').open) $('crop').close();
+    URL.revokeObjectURL(src);
+  }
 }
 
 async function setAlbumArt(name, file) {
   try {
-    if (file) { const art = await shrink(file); await req(store('albums', 'readwrite').put({ name, art })); } // shrink first: an await inside an open transaction closes it
+    if (file) { const art = await shrink(file); if (!art) return; await req(store('albums', 'readwrite').put({ name, art })); } // shrink first: an await inside an open transaction closes it
     else await req(store('albums', 'readwrite').delete(name));
     await load();
   } catch (e) { alert('Could not change the cover: ' + e.message); }
@@ -348,7 +400,7 @@ function showEditArt() {
   $('eNoArt').hidden = !a;
 }
 $('ePick').onchange = async e => {
-  try { editArt = await shrink(e.target.files[0]); showEditArt(); }
+  try { const art = await shrink(e.target.files[0]); if (art) { editArt = art; showEditArt(); } }
   catch (err) { alert('Could not read that image: ' + err.message); }
   e.target.value = '';
 };
